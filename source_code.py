@@ -12,6 +12,8 @@ from surprise import Dataset, Reader, SVD
 from sklearn.preprocessing import MinMaxScaler
 from sklearn.metrics import ndcg_score
 from surprise import Dataset, Reader, SVD
+import pickle
+from tqdm import tqdm
 
 # %%
 # STEP 2: Load Dataset
@@ -48,7 +50,7 @@ train, test = train_test_split(rating_small, test_size=0.2, random_state=42)
 
 # %%
 # STEP 5: User-Based Collaborative Filtering (UBCF)
-print("\n=== [1️⃣ User-Based Collaborative Filtering - Subset 1000 User] ===")
+print("\n=== [ User-Based Collaborative Filtering - Subset 1000 User] ===")
 
 subset_users = train['user_id'].drop_duplicates().sample(min(1000, train['user_id'].nunique()), random_state=42)
 train_small_ubcf = train[train['user_id'].isin(subset_users)]
@@ -100,7 +102,7 @@ for uid in users_list:
 
 # %%  
 # STEP 6: Item-Based Collaborative Filtering (IBCF - Subset 1000 User)
-print("\n=== [2️⃣ Item-Based Collaborative Filtering - Subset 1000 User] ===")
+print("\n=== [Item-Based Collaborative Filtering - Subset 1000 User] ===")
 
 train_small_ibcf = train[train['user_id'].isin(subset_users)]
 
@@ -152,31 +154,53 @@ for uid in user_item_matrix.index:
 
 # %%
 # STEP 7: Matrix Factorization (SVD)
-print("\n=== [3️⃣ Matrix Factorization - SVD] ===")
+print("\n=== Matrix Factorization (SVD) ===")
 
-reader = Reader(rating_scale=(1, 10))
-data = Dataset.load_from_df(train[['user_id', 'anime_id', 'rating']], reader)
+reader = Reader(rating_scale=(1,10))
+data = Dataset.load_from_df(train[['user_id','anime_id','rating']],reader)
+trainset=data.build_full_trainset()
 
-svd = SVD(n_factors=50, n_epochs=20, lr_all=0.005, reg_all=0.02, verbose=False)
-trainset = data.build_full_trainset()
+svd=SVD(n_factors=50,n_epochs=20,lr_all=0.005,reg_all=0.02)
 svd.fit(trainset)
 
-predictions = [svd.predict(uid=row.user_id, iid=row.anime_id).est for _, row in test.iterrows()]
-true_ratings = test['rating'].values
+pred=[svd.predict(r.user_id,r.anime_id).est for _,r in test.iterrows()]
+true=test['rating'].values
+
+def RMSE(t,p): return sqrt(mean_squared_error(t,p))
+def NMSE(t,p): return mean_squared_error(t,p)/np.var(t)
+
+print("\n📊 Evaluasi SVD")
+print("MAE :",mean_absolute_error(true,pred))
+print("MSE :",mean_squared_error(true,pred))
+print("RMSE:",RMSE(true,pred))
+print("NMSE:",NMSE(true,pred))
 
 # %%
-# STEP 8: Evaluasi Kinerja
-def nmse(y_true, y_pred):
-    return mean_squared_error(y_true, y_pred) / np.var(y_true)
+# ====================================================
+# 📌 STEP 8 — Rekomendasi Top-N Menggunakan SVD
+# ====================================================
+print("\n=== Rekomendasi Top-10 SVD ===")
 
-def rmse(y_true, y_pred):
-    return sqrt(mean_squared_error(y_true, y_pred))
+all_anime = anime['anime_id'].unique()
+user_rated = train.groupby('user_id')['anime_id'].apply(set).to_dict()
 
-print("\n=== [🔍 Evaluasi Matrix Factorization] ===")
-print("MAE :", mean_absolute_error(true_ratings, predictions))
-print("MSE :", mean_squared_error(true_ratings, predictions))
-print("RMSE:", rmse(true_ratings, predictions))
-print("NMSE:", nmse(true_ratings, predictions))
+def recommend_svd(user,n=10):
+    rated=user_rated.get(user,set())
+    candidates=[a for a in all_anime if a not in rated]
+    
+    scores=[]
+    for a in candidates:
+        est=svd.predict(user,a).est
+        scores.append((a,est))
+    scores=sorted(scores,key=lambda x:x[1],reverse=True)[:n]
+    
+    df=pd.DataFrame(scores,columns=['anime_id','pred_rating'])
+    return df.merge(anime,on='anime_id')[['anime_id','name','pred_rating','genre']]
+
+sample_users=list(test['user_id'].unique()[:3])
+for u in sample_users:
+    print(f"\n🎯 Rekomendasi untuk User {u}")
+    print(recommend_svd(u,10).to_string(index=False))
 
 # %%
 # STEP 9: Evaluasi Ranking (NDCG)
